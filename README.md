@@ -5,10 +5,9 @@ Turns a writ petition (.docx) and its material papers into print-ready High Cour
 **Live:** https://writ-bundle.replyhall-site.workers.dev
 
 1. Upload the writ in the office format.
-2. Tick what to build: Main bundle, IA and notice set, Misc set (rule nisi), GP / Department, Division Bench, Office copy.
-3. Fill the empty places it finds (filing date, representation dates, posting and delivery, Speed Post numbers, ages, W.P. number). Each is asked once.
-4. Add the material papers for each exhibit (PDF, photo or Word) and the vakalath.
-5. Build. It numbers the papers, fills the index, chronology and check list, checks the layout, and gives one PDF per bundle plus the filled Word file and a print plan.
+2. Fill a short form: filing date (today by default), the date of the representation or complaint, the posting and delivery dates, Speed Post numbers, and any missing age or occupation. One answer fills every place it belongs. Anything skipped stays blank.
+3. Add all the papers together. A file named P1, P2 or like the index goes to its exhibit. One PDF holding every exhibit can be split.
+4. Make the files. It numbers the papers, fills the index, chronology and check list, checks the layout, and gives one PDF per bundle plus the filled Word file and a print plan.
 
 ## Privacy
 
@@ -23,7 +22,8 @@ R = number of respondents. Set in `plan()` in `public/js/bundles.js`.
 | Main | Check list, index, service certificate, court fee, writ petition with main prayer, half docket (empty), Annexure I & II, affidavit till verification, material, respondent address, batta, vakalath, half docket with main prayer |
 | IA and notice | Court fee 1, take notice R, IA prayer R, IA docket R, IA half docket prayer 1, envelopes R, acknowledgment R |
 | Misc | Court fee 1, rule nisi R, affidavit R, envelopes R, half docket with main prayer 1 |
-| GP, Division Bench, Office | Index, writ petition, half docket, affidavit, material, half docket with main prayer |
+| GP / Department, Office | Index, writ petition, half docket, affidavit, material, IA with interim prayer, IA docket, IA half docket prayer, half docket with main prayer |
+| Division Bench | Index, writ petition, half docket, affidavit, material, half docket with main prayer |
 
 Page 1 is the service certificate. The check list, index, dockets and batta carry no page number.
 
@@ -51,6 +51,6 @@ Opening `index.html` as a file does not work: the converter needs the headers in
 ## Third-party parts
 
 - LibreOffice compiled to WebAssembly, from [@matbee/libreoffice-converter](https://www.npmjs.com/package/@matbee/libreoffice-converter) 2.7.2 (MPL-2.0). The two large files are gzipped and split to fit Cloudflare's 25 MiB file limit.
-- pdf-lib (MIT), PDF.js (Apache-2.0), JSZip (MIT), Geist fonts (OFL-1.1)
+- pdf-lib (MIT), PDF.js (Apache-2.0), JSZip (MIT), Anek Latin font (OFL-1.1)
 
 Century Gothic is not included. It is read from the uploaded Word file, or from the user's own computer.

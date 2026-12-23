@@ -87,7 +87,8 @@ export function plan(kind, R, opt) {
   if (kind === 'main') return [P('checklist'), P('index'), P('service'), P('courtfee'), P('petition'), P('wpdocket'), P('chronology'), P('affidavit'), P('material'), P('address'), P('batta'), P('vakalath'), P('prayerdocket')];
   if (kind === 'ia') return [P('courtfee'), P('notice', R), P('ia', R), P('iadocket', R), P('iaprayer'), ...(opt.env ? [P('envelope', R)] : []), ...(opt.ack ? [P('ack', R)] : [])];
   if (kind === 'misc') return [P('courtfee'), P('nisi', R), P('affidavit', R), ...(opt.env ? [P('envelope', R)] : []), P('prayerdocket')];
-  return [P('index'), P('petition'), P('wpdocket'), P('affidavit'), P('material'), P('prayerdocket')];
+  const ia = kind === 'gp' || kind === 'office' ? [P('ia'), P('iadocket'), P('iaprayer')] : [];   // GP and office copies carry the IA
+  return [P('index'), P('petition'), P('wpdocket'), P('affidavit'), P('material'), ...ia, P('prayerdocket')];
 }
 export const KIND = { main: 'Main bundle', ia: 'IA and notice set', misc: 'Misc set (rule nisi)', gp: 'GP / Department copy', db: 'Division Bench copy', office: 'Office copy' };
 
@@ -99,7 +100,7 @@ export async function buildBundle(kind, s, opt, say) {
   const put = it => {
     if (it.part === 'material') { let n = 0, hand = []; for (const x of s.material) { x.pages.forEach((g, i) => m.page(g, x.from + i)); n += x.pages.length; if (x.hand) hand.push(`${x.id}: ${x.hand} page${x.hand > 1 ? 's' : ''} (${range(x.from, x.from + x.hand - 1)})`); } return { n, hand }; }
     if (it.part === 'vakalath') { s.vakalath.pages.forEach((g, i) => m.page(g, s.vakalath.from + i)); return { n: s.vakalath.pages.length, hand: s.vakalath.hand ? [`Vakalath: ${s.vakalath.hand} page${s.vakalath.hand > 1 ? 's' : ''} (${range(s.vakalath.from, s.vakalath.from + s.vakalath.hand - 1)})`] : [] }; }
-    const ix = s.map.flatMap((p, i) => (p === it.part ? [i] : [])); const numbered = ['main', 'gp', 'db', 'office'].includes(kind); ix.forEach(i => m.page(own[i], numbered ? s.numbers[i] : null)); return { n: ix.length, hand: [] };
+    const ix = s.map.flatMap((p, i) => (p === it.part ? [i] : [])); const numbered = ['main', 'gp', 'db', 'office'].includes(kind); ix.forEach(i => m.page(own[i], numbered ? s.numbers[i] ?? null : null)); return { n: ix.length, hand: [] };
   };
   if (opt.perResp && (kind === 'ia' || kind === 'misc')) {
     const once = items.filter(i => i.copies === 1), many = items.filter(i => i.copies !== 1); const first = once.filter(i => i.part === 'courtfee'), last = once.filter(i => i.part !== 'courtfee'); const cnt = new Map();

@@ -51,6 +51,7 @@ function findBlanks(t) {
     const a = m.index, b = a + m[0].length;
     if (!hit.some(h => a < h.b && b > h.a)) hit.push({ kind, a, b, raw: m[0], sep: m[1] });
   }
+  for (const h of hit) if (h.kind === 'text') { const b = t.slice(0, h.a); if (/\b(?:delivered|delivered on|received on|dated|posted on)\s*$/i.test(b)) { h.kind = 'date'; h.sep = '.'; } else if (/Article Nos?\.?:?\s*$/i.test(b)) h.kind = 'article'; }
   return hit.sort((x, y) => x.a - y.a);
 }
 
@@ -73,8 +74,9 @@ function partOf(t, cur) {
 const PNAME = { checklist: 'Check list', index: 'Index', service: 'Service certificate', courtfee: 'Court fee', petition: 'Writ petition', chronology: 'Chronology', affidavit: 'Affidavit', ia: 'Interlocutory application', address: 'Respondent address', batta: 'Batta', nisi: 'Rule nisi', prayer: 'Main prayer docket', '': 'Writ' };
 
 const addressee = t => (t.match(/Addressee:\s*([^;]{3,110})/i) || [])[1] || '';
-const NOUNS = [['delivered', /delivered|received (?:on|by)|receipt of|tracking/i], ['sent', /speed post|dispatch|registered post|by hand/i], ['handover', /handed over|handover/i], ['rti', /\bRTI\b/], ['complaint', /complaint/i], ['application', /application/i], ['representation', /representation/i], ['reply', /\breply\b/i], ['notice', /notice/i]];
+const NOUNS = [['delivered', /delivered|received (?:on|by)|receipt of|tracking/i], ['sent', /speed post|dispatch|registered post|by hand/i], ['handover', /handed (?:over|to)|handover/i], ['rti', /\bRTI(?:\s+applications?)?\b/i], ['objection', /objection/i], ['complaint', /complaint/i], ['application', /application/i], ['representation', /representation/i], ['reply', /\breply\b/i], ['notice', /notice/i]];
 function nounFor(before, after) {
+  if (/came to know[^.]*$/i.test(before.slice(-70))) return 'known';
   if (/^\W*(?:The )?\w+s? (?:was |were )?(?:received|delivered)\b/i.test(after) || /^\W*(?:The )?\w+s? (?:was |were )?(?:received|delivered)\b/i.test(before)) return 'delivered';
   const near = before.slice(-60);
   if (/delivered on\)?:?\s*$/i.test(near)) return 'delivered';
@@ -82,7 +84,11 @@ function nounFor(before, after) {
   if (/(dispatch|speed post|by hand|registered post)[^;.]*$/i.test(near)) return 'sent';
   let best = null, at = -1;
   for (const [n, re] of NOUNS) { const g = new RegExp(re.source, re.flags.replace('g', '') + 'g'); for (const m of near.matchAll(g)) if (m.index > at) { at = m.index; best = n; } }
+  if (best === 'application' && /\bRTI\s+applications?[^;]{0,30}$/i.test(before)) return 'rti';
   if (best) return best;
+  for (const [n, re] of NOUNS) { const g = new RegExp(re.source, re.flags.replace('g', '') + 'g'); for (const m of before.slice(-420).matchAll(g)) if (m.index > at) { at = m.index; best = n; } }
+  if (best && best !== 'delivered' && best !== 'sent' && before.trim().length > 60) return best === 'application' && /\bRTI\s+application/i.test(before.slice(-420)) ? 'rti' : best;
+  best = null;
   let bi = 1e9; for (const [n, re] of NOUNS) { const m = after.slice(0, 70).match(re); if (m && m.index < bi) { bi = m.index; best = n; } }
   return best || 'date';
 }
@@ -133,9 +139,7 @@ export class Writ {
       });
       if (t.trim()) prev = t.trim();
     });
-    // two representations of the same kind have different dates: never offer one as a copy of the other
-    const two = new Set([...this.fields.values()].filter(f => f.pos === 2).map(f => f.noun));
-    for (const f of this.fields.values()) { if (f.noun === 'delivered') f.noun1 = null; else f.noun1 = two.has(f.noun) ? (f.pos ? f.noun + f.pos : null) : f.noun; }
+    this.makeAsks();
     // parties
     const T = P.map(ptext); const full = T.join('\n');
     this.year = +(full.match(/W\.?\s?P\.?\s?N[Oo]\.?\s+OF\s+(20\d\d)/) || full.match(/OF\s+(20\d\d)/) || [0, 0])[1];
@@ -149,16 +153,40 @@ export class Writ {
     this.hasMention = T.filter(x => /Mention page No/i.test(x)).length;
     this.feeLine = T.some(x => /Court Fee RS\s+\/-/i.test(x));
     this.iaFeeLine = T.some(x => /^\s*Court Fees Rs\s/i.test(x));
+    this.splitPrayers = 0;   // every prayer must be one running para
+    for (let i = 0; i < T.length; i++) if (/^\s*(MAIN|INTERIM) PRAYER:?\s*$/.test(T[i])) { let n = 0; for (let j = i + 1; j < T.length && !/^\s*(Sworn|Hyderabad|Date of|Representation|INTERIM PRAYER|MAIN PRAYER)/.test(T[j]); j++) if (T[j].trim()) n++; if (n > 1) this.splitPrayers++; }
     this.ok = { index: this.idx != null, chronology: this.chr != null, petition: /MEMORANDUM OF WRIT PETITION/i.test(full), affidavit: /\n\s*AFFIDAVIT\s*\n/i.test(full), ia: /Interlocutory Application/i.test(full) };
+  }
+  /* The short form: one question for each real-world fact, however many places it fills */
+  makeAsks() {
+    const F = [...this.fields.values()], two = new Set(F.filter(f => f.pos === 2 && F.some(g => g.pos === 1 && g.noun === f.noun)).map(f => f.noun)), n = {}, asks = new Map();
+    const LAB = { application: 'application', representation: 'representation', complaint: 'complaint', rti: 'RTI application', reply: 'reply', notice: 'notice', objection: 'objection' };
+    for (const f of F) {
+      f.ask = null; if (f.key === 'filing' || f.key === 'sworn') continue;
+      let id = null, label = f.label, kind = f.kind, opt = false;
+      if (f.kind === 'date') {
+        const noun = f.noun || 'date';
+        if (LAB[noun]) {
+          let k = ''; if (two.has(noun)) { const fam = f.sec === 'exhibit' ? 'ex' : f.key.startsWith('c:') ? 'chr' : /^\s*…?\(\d+\)\s*$/.test(f.before) ? 'list' : /^\s*On\s*$/i.test(f.before) ? 'on' : 'body'; k = f.pos || Math.min(2, (n[noun + fam] = (n[noun + fam] || 0) + 1)); }
+          id = noun + k; label = `Date of the ${k === 1 ? 'first ' : k === 2 ? 'second ' : ''}${LAB[noun]}`;
+        } else if (noun === 'sent') { id = 'sent'; label = 'Date posted'; } else if (noun === 'delivered') { id = 'delivered'; label = 'Date delivered'; opt = true; } else if (noun === 'handover') { id = 'handover'; label = 'Date of handover'; } else if (noun === 'known') { id = 'known'; label = 'Date you came to know'; } else { id = f.key; label = f.label || 'Date'; opt = true; }
+      } else if (f.kind === 'article') { id = 'articles'; label = 'Speed Post numbers'; } else { id = f.key; opt = f.kind !== 'age' && !/^Occ/.test(f.label) && f.count < 3; if (label === 'Missing detail') label = `Missing words: “${f.before.trim().split(/\s+/).slice(-3).join(' ')} ____ ${f.after.trim().split(/\s+/).slice(0, 2).join(' ')}”`; }
+      if (!asks.has(id)) asks.set(id, { id, label, kind, opt, keys: [], value: '', places: 0 });
+      const a = asks.get(id); a.keys.push(f.key); a.places += f.count; f.ask = id;
+      if (f.key.startsWith('c:') && !a.about) a.about = f.after.trim(); 
+    }
+    const rank = a => ['application', 'representation', 'complaint', 'rti'].some(x => a.id.startsWith(x)) ? 0 : { sent: 1, delivered: 2, handover: 3, known: 4, articles: 9 }[a.id] ?? 5;
+    this.asks = [...asks.values()].sort((a, b) => rank(a) - rank(b));
   }
   classify(b, before, after, part, cell, t, prev, chr) {
     const ctx = { before: before.replace(/\s+/g, ' ').slice(-110), after: after.replace(/\s+/g, ' ').slice(0, 80), part: PNAME[part] || 'Writ' };
     if (b.kind === 'dept') return null;
+    if (chr && b.kind === 'text') b.kind = 'date', b.sep = '.';
     if (b.kind === 'sworn') return { key: 'sworn', kind: 'date', sec: 'filing', label: 'Date the affidavit is sworn', ...ctx };
     if (b.kind === 'date' || (cell && cell.ci === 3)) {
       if (cell) {
-        const isEx = /^P-?\d+/i.test(cell.row.ex);
-        if (cell.ci === 3 && isEx) return { key: 'ex:' + cell.row.ex.toUpperCase().replace('-', ''), kind: b.kind === 'date' ? 'date' : 'text', noun: nounFor(cell.row.desc + ' ', ''), sec: 'exhibit', label: `${cell.row.ex} – date of the paper`, ...ctx };
+        const isEx = /^P-?\d+/i.test(cell.row.ex); const dn = cell.row.desc;
+        if (cell.ci === 3 && isEx) return { key: 'ex:' + cell.row.ex.toUpperCase().replace('-', ''), kind: b.kind === 'date' ? 'date' : 'text', noun: /RECEIPT/i.test(dn) && !/TRACKING/i.test(dn) ? 'sent' : /RTI/i.test(dn) ? 'rti' : nounFor(dn + ' ', ''), sec: 'exhibit', label: `${cell.row.ex} – date of the paper`, ...ctx };
         return { key: 'filing', kind: 'date', sec: 'filing', label: 'Date of filing', ...ctx };
       }
       if (/(?:^|\s)Dt\.?\s*:?\s*$/i.test(before) || /Filed on:?\s*$/i.test(before)) return { key: 'filing', kind: 'date', sec: 'filing', label: 'Date of filing', ...ctx };
@@ -167,13 +195,14 @@ export class Writ {
       const words = s => s.toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
       const own = noun === 'sent' || noun === 'delivered' || words(before + after).length < 25 ? norm(t).slice(0, 70) + '#' : '';   // each posting line is its own question
       const key = 'd:' + own + words(before).slice(-45) + '|' + words(after).slice(0, 100);
-      const pos = /_{2,}[-.\/]\d{2}[-.\/]20\d\d,? and\s*$/.test(before) || /\bfurther\b/i.test(after.slice(0, 40)) ? 2 : /^,? and\s+(?:dated\s+)?_{2,}/.test(after) ? 1 : 0;
+      const pos = /_{2,}[-.\/]\d{2}[-.\/]20\d\d,? and\s*$/.test(before) || /_{2,}[-.\/]\d{2}[-.\/]20\d\d [^;]{0,400}\band dated\s*$/.test(before) || /\bfurther\b/i.test(after.slice(0, 40)) || /\bfurther\s+\w+\s+dated\s*$/i.test(before) ? 2 : /^,? and\s+(?:dated\s+)?_{2,}/.test(after) || /^ [^;]{0,400}\band dated\s+_{2,}/.test(after) ? 1 : 0;
       return { key, kind: 'date', noun, pos, sec: 'dates', label: '', who: noun === 'sent' || noun === 'delivered' ? addressee(t) : '', ...ctx, head: /^\s*\(\w{1,3}\)/.test(t) || noun === 'sent' || noun === 'delivered' ? '' : prev.slice(0, 90) };
     }
     if (b.kind === 'age' || b.kind === 'occ') {
       const who = [...before.matchAll(/\b(?:Sri|Smt|Mr|Mrs|Ms|Kum|Dr)\.?\s+[A-Z][^,;]{1,60}/g)].filter(x => !/[SWDCH]\/o\.?\s*$/i.test(before.slice(0, x.index))).map(x => x[0]);
-      const name = (who.at(-1) || before.replace(/^\s*\d+[.)]?\s*/, '').split(',')[0] || 'Party').trim();
-      return { key: b.kind + ':' + norm(name), kind: b.kind === 'age' ? 'age' : 'text', sec: 'people', label: b.kind === 'age' ? `Age of ${name}` : `Occupation of ${name}`, ...ctx };
+      const self = before.match(/^\s*I,\s*((?:(?:Sri|Smt|Mr|Mrs|Ms)\.?\s+)?[A-Z][^,]{2,60}),/);
+      const name = ((self ? self[1] : who.at(-1)) || before.replace(/^\s*\d+[.)]?\s*/, '').split(',')[0] || 'Party').trim();
+      return { key: b.kind + ':' + norm(name.replace(/^(?:Sri|Smt|Mr|Mrs|Ms|Kum|Dr)\.?\s+/i, '')), kind: b.kind === 'age' ? 'age' : 'text', sec: 'people', label: b.kind === 'age' ? `Age of ${name}` : `Occupation of ${name}`, ...ctx };
     }
     if (b.kind === 'article') return { key: 'a:' + norm(t).slice(0, 70) + norm(before).slice(-20), kind: 'article', sec: 'dates', label: 'Speed Post article number', head: '', ...ctx, who: addressee(t) };
     if (b.kind === 'wpcite') return { key: 'w:' + norm(before).slice(-40), kind: 'text', sec: 'other', label: 'Writ petition number', ...ctx };
