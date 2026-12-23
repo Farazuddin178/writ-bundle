@@ -88,7 +88,8 @@ export function plan(kind, R, opt) {
   if (kind === 'ia') return [P('courtfee'), P('notice', R), P('ia', R), P('iadocket', R), P('iaprayer'), ...(opt.env ? [P('envelope', R)] : []), ...(opt.ack ? [P('ack', R)] : [])];
   if (kind === 'misc') return [P('courtfee'), P('nisi', R), P('affidavit', R), ...(opt.env ? [P('envelope', R)] : []), P('prayerdocket')];
   const ia = kind === 'gp' || kind === 'office' ? [P('ia'), P('iadocket'), P('iaprayer')] : [];   // GP and office copies carry the IA
-  return [P('index'), P('petition'), P('wpdocket'), P('affidavit'), P('material'), ...ia, P('prayerdocket')];
+  const papers = kind === 'office' && !opt.officePapers ? [] : [P('material')];   // the office copy keeps the main index without the papers behind it
+  return [P('index'), P('petition'), P('wpdocket'), P('affidavit'), ...papers, ...ia, P('prayerdocket')];
 }
 export const KIND = { main: 'Main bundle', ia: 'IA and notice set', misc: 'Misc set (rule nisi)', gp: 'GP / Department copy', db: 'Division Bench copy', office: 'Office copy' };
 

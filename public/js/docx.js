@@ -34,6 +34,63 @@ function replaceRange(p, a, b, s) {   // replace characters a..b; the new text t
   return true;
 }
 
+/* ---------- marks for the live page: each blank gets its own shade, so it can be found on the drawn page ---------- */
+export const shade = (id, done) => (done ? [200 + (id >> 7 & 7), 222 + (id >> 4 & 7), 240 + (id & 15)] : [248 + (id >> 7 & 7), 226 + (id >> 4 & 7), 124 + (id & 15)]);
+export function unshade(r, g, b) {
+  if (r >= 248 && g >= 226 && g < 234 && b >= 124 && b < 140) return (r - 248) << 7 | (g - 226) << 4 | (b - 124);
+  if (r >= 200 && r < 208 && g >= 222 && g < 230 && b >= 240) return (r - 200) << 7 | (g - 222) << 4 | (b - 240);
+  return -1;
+}
+const hex = c => c.map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+function markRange(p, a, b, fill) {
+  const runs = new Map(); pieces(p).slice(a, b).forEach(([, t, k, tab]) => { const n = t || tab; if (!n) return; const run = n.parentNode; if (run.localName !== 'r') return; if (!runs.has(run)) runs.set(run, new Map()); const m = runs.get(run); if (!m.has(n)) m.set(n, []); if (t) m.get(n).push(k); });
+  for (const [run, m] of runs) {
+    const d = run.ownerDocument, rp = kids(run, 'rPr')[0]; const make = () => { const x = d.createElementNS(W, 'w:r'); if (rp) x.appendChild(rp.cloneNode(true)); return x; };
+    let cur = make(), on = false; const out = [cur]; const turn = v => { if (v !== on) { cur = make(); out.push(cur); on = v; if (v) { let q = kids(cur, 'rPr')[0]; if (!q) { q = d.createElementNS(W, 'w:rPr'); cur.insertBefore(q, cur.firstChild); } kids(q, 'shd').concat(kids(q, 'highlight')).forEach(z => z.remove()); const z = d.createElementNS(W, 'w:shd'); z.setAttributeNS(W, 'w:val', 'clear'); z.setAttributeNS(W, 'w:color', 'auto'); z.setAttributeNS(W, 'w:fill', fill); q.appendChild(z); } } };
+    for (const c of [...run.childNodes]) {
+      if (c === rp) continue; const ks = m.get(c);
+      if (!ks) { turn(false); cur.appendChild(c); continue; }
+      if (c.localName !== 't') { turn(true); cur.appendChild(c); continue; }
+      const x = c.textContent, lo = Math.min(...ks), hi = Math.max(...ks) + 1;
+      for (const [v, part] of [[false, x.slice(0, lo)], [true, x.slice(lo, hi)], [false, x.slice(hi)]]) { if (!part) continue; turn(v); const t = d.createElementNS(W, 'w:t'); setText(t, part); cur.appendChild(t); }
+    }
+    out.filter(x => [...x.childNodes].some(c => c.localName !== 'rPr')).forEach(x => run.parentNode.insertBefore(x, run)); run.remove();
+  }
+}
+
+/* ---------- the office's layout rules, put right in the writ itself if they are broken ---------- */
+const PORD = 'pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' ');
+function pprop(p, tag, make = true) {
+  let pp = kids(p, 'pPr')[0]; if (!pp) { if (!make) return null; pp = p.ownerDocument.createElementNS(W, 'w:pPr'); p.insertBefore(pp, p.firstChild); }
+  let e = kids(pp, tag)[0]; if (e || !make) return e || null; e = p.ownerDocument.createElementNS(W, 'w:' + tag);
+  const i = PORD.indexOf(tag); pp.insertBefore(e, kids(pp).find(c => PORD.indexOf(c.localName) > i) || null); return e;
+}
+const put = (e, o) => Object.entries(o).forEach(([k, v]) => e.setAttributeNS(W, 'w:' + k, String(v)));
+export function tidy(d) {
+  const body = all(d, 'body')[0], P = kids(body, 'p'), T = P.map(ptext), done = [];
+  // each prayer is one running para
+  let n = 0;
+  for (let i = 0; i < P.length; i++) if (/^\s*(MAIN|INTERIM) PRAYER:?\s*$/.test(T[i])) {
+    const run = []; for (let j = i + 1; j < P.length && !/^\s*(Sworn|Hyderabad|Date|Dt|Representation|INTERIM PRAYER|MAIN PRAYER)/.test(T[j]); j++) if (T[j].trim()) run.push(P[j]);
+    if (run.length < 2) continue; n++; const a = run[0];
+    for (const q of run.slice(1)) { const last = kids(a, 'r').at(-1), s = d.createElementNS(W, 'w:r'), rp = last && kids(last, 'rPr')[0]; if (rp) s.appendChild(rp.cloneNode(true)); const t = d.createElementNS(W, 'w:t'); setText(t, ' '); s.appendChild(t); a.appendChild(s); [...q.childNodes].forEach(c => { if (c.localName !== 'pPr') a.appendChild(c); }); q.remove(); }
+    put(pprop(a, 'jc'), { val: 'both' }); const k = pprop(a, 'keepNext', false); if (k) k.remove();
+  }
+  if (n) done.push(`${n} ${n > 1 ? 'prayers were' : 'prayer was'} split into separate paras. Each is now one running para.`);
+  // respondents: one straight line, and a space after each
+  const m0 = T.findIndex(t => norm(t).startsWith('MEMORANDUMOFWRIT')); let on = false; const list = [];
+  for (let i = Math.max(0, m0); i < P.length; i++) { const t = T[i].trim(), u = norm(t); if (/^And$/i.test(t) || /^RESPONDENTADDRESS/.test(u) || u === 'BATTA') { on = true; continue; } if (/^[….\s]*Respondents?$/i.test(t)) { on = false; continue; } if (on && t && all(P[i], 'numPr').length) list.push(P[i]); }
+  const ind = p => { const e = pprop(p, 'ind', false); return e ? `${val(e, 'left') || val(e, 'start') || 0}/${val(e, 'hanging') || 0}/${val(e, 'firstLine') || 0}` : 'none'; };
+  const gap = p => { const e = pprop(p, 'spacing', false), c = pprop(p, 'contextualSpacing', false); return c && !/^(0|false)$/.test(val(c, 'val') || '1') ? 0 : +(e && val(e, 'after')) || 0; };
+  if (new Set(list.map(ind)).size > 1) { list.forEach(p => { ['ind', 'tabs'].forEach(k => pprop(p, k, false)?.remove()); put(pprop(p, 'ind'), { left: 0, hanging: 450 }); }); done.push('Some respondents were out of line. All are now in one straight line.'); }
+  const tight = list.filter(p => gap(p) < 20); if (tight.length) { tight.forEach(p => { put(pprop(p, 'contextualSpacing'), { val: 0 }); put(pprop(p, 'spacing'), { after: 80 }); }); done.push('Respondents had no space between them. A space is added after each.'); }
+  // grounds and other lettered points
+  const af = T.findIndex(t => t.trim() === 'AFFIDAVIT'), end = T.findIndex((t, i) => i > af && /^\W*Interlocutory/.test(t)); let g = 0;
+  for (let i = af + 1; af >= 0 && i < (end < 0 ? P.length : end) - 1; i++) if (/^\s*(\((?:[a-z]|\d{1,2}|[ivx]+)\)|[a-z]\))/.test(T[i]) && T[i + 1].trim() && P[i].parentNode && gap(P[i]) < 100) { g++; put(pprop(P[i], 'contextualSpacing'), { val: 0 }); put(pprop(P[i], 'spacing'), { after: 200 }); }
+  if (g) done.push(`${g} ${g > 1 ? 'points' : 'point'} in the affidavit had no space after. The space is added.`);
+  return done;
+}
+
 /* ---------- what counts as an empty place ---------- */
 const TOK = [
   ['sworn', /_{2,}\s+of\s+[A-Z]{3,9}\.?,?\s+20\d\d/gi],
@@ -51,7 +108,7 @@ function findBlanks(t) {
     const a = m.index, b = a + m[0].length;
     if (!hit.some(h => a < h.b && b > h.a)) hit.push({ kind, a, b, raw: m[0], sep: m[1] });
   }
-  for (const h of hit) if (h.kind === 'text') { const b = t.slice(0, h.a); if (/\b(?:delivered|delivered on|received on|dated|posted on)\s*$/i.test(b)) { h.kind = 'date'; h.sep = '.'; } else if (/Article Nos?\.?:?\s*$/i.test(b)) h.kind = 'article'; }
+  for (const h of hit) if (h.kind === 'text') { const b = t.slice(0, h.a); if (/^\s*\(\d{1,2}\)\s*$/.test(b) && /^\s*:/.test(t.slice(h.b))) { h.kind = 'date'; h.sep = '.'; continue; } if (/\b(?:delivered|delivered on|received on|dated|posted on)\s*$/i.test(b)) { h.kind = 'date'; h.sep = '.'; } else if (/Article Nos?\.?:?\s*$/i.test(b)) h.kind = 'article'; }
   return hit.sort((x, y) => x.a - y.a);
 }
 
@@ -93,12 +150,19 @@ function nounFor(before, after) {
   return best || 'date';
 }
 
+/* a named paper, so its date is asked once: "release deed", "partition deed", "sale deed" */
+function papername(s) {
+  const T = 'deed|agreement|certificate|permit|licen[cs]e|will|memorandum|receipt|bill|report|decree|judgment'; const m = [...s.matchAll(new RegExp(`\\b(?:(deed|agreement|certificate)\\s+(?:of|for)\\s+([a-z]+)|([a-z]+)\\s+(${T}))\\b`, 'gi'))].at(-1); if (!m) return '';
+  const [a, b] = m[1] ? [m[2], m[1]] : [m[3], m[4]]; return /^(the|a|an|said|this|that|by|of|registered|and|under|dated|to)$/i.test(a) ? '' : `${a} ${b}`;
+}
+
 export class Writ {
   static async open(buf, name) {
     const w = new Writ(); w.name = name; w.src = buf;
     let zip; try { zip = await JSZip.loadAsync(buf); } catch { throw new Error('This is not a Word .docx file. If it is an old .doc file, open it in Word and use Save As → Word Document (.docx).'); }
     if (!zip.file('word/document.xml')) throw new Error('This file has no Word document inside it.');
     w.zip = zip; w.xml = await zip.file('word/document.xml').async('string');
+    const d = w.parse(); w.fixed = tidy(d); if (w.fixed.length) { w.xml = new XMLSerializer().serializeToString(d); if (!w.xml.startsWith('<?xml')) w.xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + w.xml; }
     w.scan(); await w.fontCheck(); return w;
   }
   parse() { const d = new DOMParser().parseFromString(this.xml, 'application/xml'); if (d.getElementsByTagName('parsererror').length) throw new Error('The Word file is damaged.'); return d; }
@@ -133,7 +197,7 @@ export class Writ {
         const before = t.slice(0, b.a), after = t.slice(b.b); const cell = cellOf.get(p);
         const f = this.classify(b, before, after, part, cell, t, prev, chrOf.get(p));
         if (!f) return;
-        this.sites.push({ pi, bi, key: f.key }); chrOf.get(p)?.keys.push(f.key);
+        this.sites.push({ pi, bi, key: f.key, kind: b.kind, sep: b.sep }); chrOf.get(p)?.keys.push(f.key);
         if (!this.fields.has(f.key)) this.fields.set(f.key, { ...f, count: 0, value: '', skip: false, parts: new Set(), pi });
         const F = this.fields.get(f.key); F.count++; F.parts.add(PNAME[part] || 'Writ');
       });
@@ -169,8 +233,8 @@ export class Writ {
         if (LAB[noun]) {
           let k = ''; if (two.has(noun)) { const fam = f.sec === 'exhibit' ? 'ex' : f.key.startsWith('c:') ? 'chr' : /^\s*…?\(\d+\)\s*$/.test(f.before) ? 'list' : /^\s*On\s*$/i.test(f.before) ? 'on' : 'body'; k = f.pos || Math.min(2, (n[noun + fam] = (n[noun + fam] || 0) + 1)); }
           id = noun + k; label = `Date of the ${k === 1 ? 'first ' : k === 2 ? 'second ' : ''}${LAB[noun]}`;
-        } else if (noun === 'sent') { id = 'sent'; label = 'Date posted'; } else if (noun === 'delivered') { id = 'delivered'; label = 'Date delivered'; opt = true; } else if (noun === 'handover') { id = 'handover'; label = 'Date of handover'; } else if (noun === 'known') { id = 'known'; label = 'Date you came to know'; } else { id = f.key; label = f.label || 'Date'; opt = true; }
-      } else if (f.kind === 'article') { id = 'articles'; label = 'Speed Post numbers'; } else { id = f.key; opt = f.kind !== 'age' && !/^Occ/.test(f.label) && f.count < 3; if (label === 'Missing detail') label = `Missing words: “${f.before.trim().split(/\s+/).slice(-3).join(' ')} ____ ${f.after.trim().split(/\s+/).slice(0, 2).join(' ')}”`; }
+        } else if (f.doc && noun !== 'sent' && noun !== 'delivered') { id = 'doc:' + norm(f.doc); label = `Date of the ${f.doc.toLowerCase()}`; } else if (noun === 'sent') { id = 'sent'; label = 'Date posted'; } else if (noun === 'delivered') { id = 'delivered'; label = 'Date delivered'; opt = true; } else if (noun === 'handover') { id = 'handover'; label = 'Date of handover'; } else if (noun === 'known') { id = 'known'; label = 'Date you came to know'; } else { id = f.key; label = f.label || 'Date'; opt = true; }
+      } else if (f.kind === 'article') { id = 'articles'; label = 'Speed Post numbers'; } else { id = f.key; opt = f.kind !== 'age' && !/^Occ/.test(f.label) && f.count < 3; if (label === 'Missing detail') { const b = f.before.split(/_{2,}/).at(-1).trim().split(/\s+/).filter(Boolean).slice(-4), a = f.after.split(/_{2,}/)[0].trim().split(/\s+/).filter(x => /\w/.test(x)).slice(0, b.length > 2 ? 0 : 2); label = `“${[...b, '____', ...a].join(' ')}”`; } }
       if (!asks.has(id)) asks.set(id, { id, label, kind, opt, keys: [], value: '', places: 0 });
       const a = asks.get(id); a.keys.push(f.key); a.places += f.count; f.ask = id;
       if (f.key.startsWith('c:') && !a.about) a.about = f.after.trim(); 
@@ -186,17 +250,17 @@ export class Writ {
     if (b.kind === 'date' || (cell && cell.ci === 3)) {
       if (cell) {
         const isEx = /^P-?\d+/i.test(cell.row.ex); const dn = cell.row.desc;
-        if (cell.ci === 3 && isEx) return { key: 'ex:' + cell.row.ex.toUpperCase().replace('-', ''), kind: b.kind === 'date' ? 'date' : 'text', noun: /RECEIPT/i.test(dn) && !/TRACKING/i.test(dn) ? 'sent' : /RTI/i.test(dn) ? 'rti' : nounFor(dn + ' ', ''), sec: 'exhibit', label: `${cell.row.ex} – date of the paper`, ...ctx };
+        if (cell.ci === 3 && isEx) return { key: 'ex:' + cell.row.ex.toUpperCase().replace('-', ''), kind: 'date', doc: papername(dn), noun: /RECEIPT/i.test(dn) && !/TRACKING/i.test(dn) ? 'sent' : /RTI/i.test(dn) ? 'rti' : nounFor(dn + ' ', ''), sec: 'exhibit', label: `${cell.row.ex} – date of the paper`, ...ctx };
         return { key: 'filing', kind: 'date', sec: 'filing', label: 'Date of filing', ...ctx };
       }
       if (/(?:^|\s)Dt\.?\s*:?\s*$/i.test(before) || /Filed on:?\s*$/i.test(before)) return { key: 'filing', kind: 'date', sec: 'filing', label: 'Date of filing', ...ctx };
-      if (chr) return { key: `c:${chr.ri}:${norm(before)}`, kind: 'date', noun: nounFor(chr.desc.slice(0, 60), ''), sec: 'dates', label: `Chronology row ${chr.no || chr.ri}`, head: '', ...ctx, before: '', after: ` ${chr.desc}`.slice(0, 120) };
+      if (chr) return { key: `c:${chr.ri}:${norm(before)}`, kind: 'date', noun: nounFor(chr.desc.slice(0, 60), ''), doc: papername(chr.desc.slice(0, 60)), sec: 'dates', label: `Chronology row ${chr.no || chr.ri}`, head: '', ...ctx, before: '', after: ` ${chr.desc}`.slice(0, 120) };
       const noun = nounFor(before, after);
       const words = s => s.toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
       const own = noun === 'sent' || noun === 'delivered' || words(before + after).length < 25 ? norm(t).slice(0, 70) + '#' : '';   // each posting line is its own question
       const key = 'd:' + own + words(before).slice(-45) + '|' + words(after).slice(0, 100);
       const pos = /_{2,}[-.\/]\d{2}[-.\/]20\d\d,? and\s*$/.test(before) || /_{2,}[-.\/]\d{2}[-.\/]20\d\d [^;]{0,400}\band dated\s*$/.test(before) || /\bfurther\b/i.test(after.slice(0, 40)) || /\bfurther\s+\w+\s+dated\s*$/i.test(before) ? 2 : /^,? and\s+(?:dated\s+)?_{2,}/.test(after) || /^ [^;]{0,400}\band dated\s+_{2,}/.test(after) ? 1 : 0;
-      return { key, kind: 'date', noun, pos, sec: 'dates', label: '', who: noun === 'sent' || noun === 'delivered' ? addressee(t) : '', ...ctx, head: /^\s*\(\w{1,3}\)/.test(t) || noun === 'sent' || noun === 'delivered' ? '' : prev.slice(0, 90) };
+      return { key, kind: 'date', noun, doc: papername(before.slice(-90)) || (/^\s*\(\d{1,2}\)\s*$/.test(before) ? papername(after.slice(0, 40)) : ''), pos, sec: 'dates', label: '', who: noun === 'sent' || noun === 'delivered' ? addressee(t) : '', ...ctx, head: /^\s*\(\w{1,3}\)/.test(t) || noun === 'sent' || noun === 'delivered' ? '' : prev.slice(0, 90) };
     }
     if (b.kind === 'age' || b.kind === 'occ') {
       const who = [...before.matchAll(/\b(?:Sri|Smt|Mr|Mrs|Ms|Kum|Dr)\.?\s+[A-Z][^,;]{1,60}/g)].filter(x => !/[SWDCH]\/o\.?\s*$/i.test(before.slice(0, x.index))).map(x => x[0]);
@@ -210,14 +274,15 @@ export class Writ {
   }
 
   /* v: {fields: Map key -> text or null, filing: Date, wpno, iano, fee, iaFee, rows:[{ri,desc,paper,page}], added:[…], chron:[{ri,page,para}], averments:[{page,para}], swap} */
-  async fill(v, forEngine = false) {
+  async fill(v, forEngine = false, marks = false) {
     const d = this.parse(); const body = all(d, 'body')[0]; const P = all(body, 'p');
-    const byP = new Map(); this.sites.forEach(s => { if (!byP.has(s.pi)) byP.set(s.pi, []); byP.get(s.pi).push(s); });
+    const byP = new Map(); this.sites.forEach((s, id) => { if (!byP.has(s.pi)) byP.set(s.pi, []); byP.get(s.pi).push({ ...s, id }); });
     for (const [pi, list] of byP) {
       const p = P[pi]; const bl = findBlanks(ptext(p));
       for (const s of [...list].sort((a, b) => b.bi - a.bi)) {
-        const b = bl[s.bi]; const F = this.fields.get(s.key); const o = v.fields.get(s.key); if (o == null || o === '') continue;
-        replaceRange(p, b.a, b.b, render(b, F, o));
+        const b = bl[s.bi]; const F = this.fields.get(s.key); const o = v.fields.get(s.key);
+        if (o == null || o === '') { if (marks) markRange(p, b.a, b.b, hex(shade(s.id, false))); continue; }
+        const text = render({ ...b, sep: s.sep || b.sep }, F, o); replaceRange(p, b.a, b.b, text); if (marks) markRange(p, b.a, b.a + text.length, hex(shade(s.id, true)));
       }
     }
     const y = v.filing ? v.filing.getFullYear() : null;
@@ -259,6 +324,10 @@ export class Writ {
         [[1, a.id], [2, a.desc], [3, a.paper], [4, a.filing || ''], [5, String(a.page || '')]].forEach(([i, s]) => this.cell(c[i], s, donor));
         base.parentNode.insertBefore(n, base.nextSibling); lastEx = n;
       }
+      if (v.together) {   // papers put in by hand: one page range for all the exhibits
+        const ex = kids(tables[this.idx], 'tr').filter(x => /^P-?\d+/i.test((kids(x, 'tc')[1]?.textContent || '').trim()));
+        ex.forEach((x, i) => { const c = kids(x, 'tc')[5]; let pr = kids(c, 'tcPr')[0]; if (!pr) { pr = d.createElementNS(W, 'w:tcPr'); c.insertBefore(pr, c.firstChild); } const at = n => kids(pr).find(z => n.includes(z.localName)) || null; const m = d.createElementNS(W, 'w:vMerge'); if (!i) m.setAttributeNS(W, 'w:val', 'restart'); pr.insertBefore(m, at(['tcBorders', 'shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark'])); if (!i) { let va = kids(pr, 'vAlign')[0]; if (!va) { va = d.createElementNS(W, 'w:vAlign'); pr.insertBefore(va, at(['hideMark'])); } va.setAttributeNS(W, 'w:val', 'center'); } this.cell(c, i ? '' : v.together, donor); });
+      }
       const find = k => kids(tables[this.idx], 'tr').find(r => norm(kids(r, 'tc')[2]?.textContent || '').startsWith(k));
       if (v.swap) { const vk = find('VAKALATH') || find('VAKALAT'), ad = find('RESPONDENTADDRESS'); if (vk && ad && (vk.compareDocumentPosition(ad) & 4)) vk.parentNode.insertBefore(ad, vk); }
     }
@@ -289,7 +358,7 @@ export const dmy = (d, sep = '-') => `${p2(d.getDate())}${sep}${p2(d.getMonth() 
 export const isoDate = s => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s || ''); return m ? new Date(+m[1], m[2] - 1, +m[3]) : null; };
 const ord = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-function render(b, F, o) {
+export function render(b, F, o) {
   const d = F.kind === 'date' ? isoDate(o) : null;
   if (b.kind === 'sworn' && d) return `${ord(d.getDate())} of ${MON[d.getMonth()]}, ${d.getFullYear()}`;
   if (d) return dmy(d, b.sep || '-');
